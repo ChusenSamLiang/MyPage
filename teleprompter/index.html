@@ -102,6 +102,9 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 #mic .lv i{display:block;height:100%;width:0;background:var(--ok)}
 #mic.off{background:#7a1f2b}
 #mic.off .lv{display:none}
+#dbg{position:absolute;inset:0;z-index:40;background:rgba(0,0,0,.94);color:#fff;display:flex;flex-direction:column;gap:12px;padding:calc(var(--sat) + 16px) 16px calc(var(--sab) + 16px);touch-action:pan-y}
+#dbg h2{margin:0;font-size:18px}
+#dbg pre{flex:1;min-height:0;overflow:auto;margin:0;padding:12px;background:#161a20;border-radius:12px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;user-select:text;-webkit-user-select:text}
 #recbadge{position:absolute;left:50%;top:calc(var(--sat) + 62px);transform:translateX(-50%);display:flex;align-items:center;gap:6px;background:rgba(0,0,0,.6);color:#fff;font:700 13px ui-monospace,Menlo,monospace;padding:5px 10px;border-radius:999px;z-index:11;pointer-events:none;font-variant-numeric:tabular-nums}
 #recbadge i{width:9px;height:9px;border-radius:50%;background:#ff3b4e;animation:blink 1s infinite}
 @keyframes blink{50%{opacity:.25}}
@@ -185,6 +188,13 @@ input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
     <button class="ib rec" id="b-rec" aria-label="Record video" hidden><i></i></button>
     <button class="ib play" id="b-play" aria-label="Play"><svg viewBox="0 0 24 24" id="play-ico"><path d="M8 5v14l11-7z"/></svg></button>
     <button class="ib" id="b-gear" aria-label="Display settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+  </div>
+
+  <div id="dbg" hidden>
+    <h2>Nothing was recorded</h2>
+    <div class="info" style="color:#aab2bd;font-size:14px">The phone's recorder gave back no video. Please screenshot this box and send it to me.</div>
+    <pre id="dbg-log"></pre>
+    <button class="btn primary" id="dbg-close" style="flex:none">Close</button>
   </div>
 
   <div id="review" hidden>
@@ -532,13 +542,22 @@ function camOff(){
 }
 $('#b-cam').onclick = () => { if (rec) return toast('Stop recording first'); stream ? camOff() : camOn(); };
 
+const dbg = [];
+const dlog = m => { dbg.push(((performance.now() - (dbg.t0 || (dbg.t0 = performance.now()))) / 1000).toFixed(1) + 's ' + m); if (dbg.length > 60) dbg.shift(); };
+function trackInfo(){
+  if (!stream) return 'no stream';
+  return stream.getTracks().map(t => { let st = {}; try { st = t.getSettings(); } catch {} return `${t.kind}:${t.readyState}${t.muted ? ',muted' : ''}${t.enabled ? '' : ',disabled'} ${st.width ? st.width + 'x' + st.height : ''}`; }).join(' | ');
+}
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let actx = null, meterRaf = 0;
 function startMeter(){
   stopMeter();
   const mic = $('#mic'), at = stream && stream.getAudioTracks()[0];
   mic.hidden = false; mic.classList.toggle('off', !at); mic.querySelector('.nm').hidden = !!at;
   if (!at) return;
-  at.addEventListener('mute', () => toast('The phone has muted the microphone. Another app may be using it.', 5000));
+  at.addEventListener('mute', () => { dlog('audio track muted'); toast('The phone has muted the microphone. Another app may be using it.', 5000); });
+  at.addEventListener('unmute', () => dlog('audio track unmuted'));
+  if (isIOS) { mic.querySelector('.lv i').style.width = '100%'; return; }
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     actx = new AC();
@@ -568,17 +587,24 @@ function pickMime(){
 }
 function startRec(){
   if (!stream) return;
-  const mime = pickMime();
-  if (mime === null) { toast('Recording is not supported in this browser.', 4000); return; }
-  chunks = [];
+  const mime = isIOS ? (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : pickMime()) : pickMime();
+  if (mime === null || typeof MediaRecorder === 'undefined') { toast('Recording is not supported in this browser.', 4000); return; }
+  chunks = []; dbg.length = 0; dbg.t0 = performance.now();
+  dlog('UA ' + navigator.userAgent.replace(/\s+/g, ' ').slice(0, 110));
+  dlog('tracks ' + trackInfo());
   if (!stream.getAudioTracks().length) toast('Recording without sound: no microphone.', 4000);
-  try { rec = new MediaRecorder(stream, mime ? {mimeType:mime, videoBitsPerSecond:5e6} : undefined); }
-  catch { try { rec = new MediaRecorder(stream); } catch { rec = null; toast('Could not start recording.', 3000); return; } }
-  recExt = /mp4/.test(rec.mimeType) ? 'mp4' : 'webm';
-  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-  rec.onstop = finishRec;
-  rec.onerror = () => toast('The recorder reported an error. Stop and try again.', 5000);
-  if (/iP(hone|ad|od)/.test(navigator.userAgent)) rec.start(); else rec.start(1000);
+  let r;
+  try { r = new MediaRecorder(stream, mime ? (isIOS ? {mimeType:mime} : {mimeType:mime, videoBitsPerSecond:5e6}) : undefined); }
+  catch (e1) { dlog('ctor failed: ' + e1.name + ' ' + e1.message); try { r = new MediaRecorder(stream); } catch (e2) { dlog('plain ctor failed: ' + e2.name); toast('Could not start recording.', 3000); return; } }
+  rec = r;
+  dlog('mime asked=' + mime + ' got=' + r.mimeType);
+  recExt = /mp4/.test(r.mimeType) ? 'mp4' : 'webm';
+  r.ondataavailable = e => { dlog('data ' + (e.data ? e.data.size : 'none') + ' bytes'); if (e.data && e.data.size) chunks.push(e.data); };
+  r.onstart = () => dlog('onstart');
+  r.onstop = () => { dlog('onstop, state=' + r.state); setTimeout(() => finishRec(r), 600); };
+  r.onerror = e => { dlog('onerror ' + (e.error && e.error.name) + ' ' + (e.error && e.error.message)); toast('The recorder reported an error. Stop and try again.', 5000); };
+  try { if (isIOS) r.start(); else r.start(1000); } catch (e3) { dlog('start() threw ' + e3.name + ' ' + e3.message); rec = null; toast('Could not start recording.', 3000); return; }
+  dlog('start() ok, state=' + r.state);
   recStartT = performance.now(); P.classList.add('recording');
   $('#b-rec').classList.add('live'); $('#b-rec').setAttribute('aria-label', 'Stop recording');
   $('#recbadge').hidden = false; updRec(); recTick = setInterval(updRec, 500);
@@ -590,28 +616,32 @@ function stopRec(silent){
   clearInterval(recTick); $('#recbadge').hidden = true;
   $('#b-rec').classList.remove('live'); $('#b-rec').setAttribute('aria-label', 'Record video');
   const r = rec; r._silent = !!silent;
-  try { if (r.state === 'recording') r.requestData(); } catch {}
-  if (r.state !== 'inactive') r.stop();
+  dlog('stop requested after ' + recDur.toFixed(1) + 's, state=' + r.state + ', tracks ' + trackInfo());
+  try { if (r.state !== 'inactive') r.stop(); } catch (e) { dlog('stop() threw ' + e.name); }
   rec = null; pause();
 }
-function finishRec(e){
-  const mt = (e.target && e.target.mimeType) || (recExt === 'mp4' ? 'video/mp4' : 'video/webm');
-  const silent = e.target && e.target._silent && !chunks.length;
-  if (!chunks.length) { if (!silent) toast('Nothing was captured. Please try again. If it keeps happening, let me know which phone you use.', 7000); return; }
+function finishRec(r){
+  const mt = r.mimeType || (recExt === 'mp4' ? 'video/mp4' : 'video/webm');
+  const total = chunks.reduce((a, c) => a + c.size, 0);
+  dlog('finish: ' + chunks.length + ' chunks, ' + total + ' bytes');
+  if (!total) {
+    if (r._silent) return;
+    $('#dbg-log').textContent = dbg.join('\n'); $('#dbg').hidden = false; return;
+  }
   recBlob = new Blob(chunks, {type:mt}); chunks = [];
   if (recUrl) URL.revokeObjectURL(recUrl);
   recUrl = URL.createObjectURL(recBlob);
   const v = $('#rv'); v.src = recUrl;
   $('#rv-info').textContent = `${fmt(recDur)} · ${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}`;
   const canShare = !!(navigator.canShare && navigator.canShare({files:[new File([recBlob], 'x.' + recExt, {type:recBlob.type})]}));
-  const ios = /iP(hone|ad|od)/.test(navigator.userAgent);
   const sh = $('#rv-share'), hint = $('#rv-hint');
   sh.hidden = !canShare; hint.hidden = !canShare;
-  sh.textContent = ios ? 'Save to Photos' : 'Save to Photos / Gallery';
-  hint.textContent = ios ? 'In the sheet that opens, tap “Save Video”.' : 'In the sheet that opens, choose Photos, Gallery or Drive.';
+  sh.textContent = isIOS ? 'Save to Photos' : 'Save to Photos / Gallery';
+  hint.textContent = isIOS ? 'In the sheet that opens, tap “Save Video”.' : 'In the sheet that opens, choose Photos, Gallery or Drive.';
   $('#rv-save').className = canShare ? 'btn' : 'btn primary';
   $('#review').hidden = false;
 }
+$('#dbg-close').onclick = () => { $('#dbg').hidden = true; };
 $('#b-rec').onclick = async () => {
   if (rec) { stopRec(); return; }
   if (!stream || stream.getVideoTracks().every(t => t.readyState === 'ended')) { if (!(await camOn())) return; }
