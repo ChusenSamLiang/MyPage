@@ -195,8 +195,11 @@ input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
       <button class="btn" id="rv-again">Record again</button>
     </div>
     <div class="row">
-      <button class="btn primary" id="rv-share" style="flex:1" hidden>Share / save to phone</button>
-      <button class="btn" id="rv-save" style="flex:1">Download</button>
+      <button class="btn primary" id="rv-share" style="flex:1" hidden>Save to Photos</button>
+    </div>
+    <div class="info" id="rv-hint" hidden></div>
+    <div class="row">
+      <button class="btn" id="rv-save" style="flex:1">Download file instead</button>
     </div>
   </div>
 
@@ -600,7 +603,13 @@ function finishRec(e){
   recUrl = URL.createObjectURL(recBlob);
   const v = $('#rv'); v.src = recUrl;
   $('#rv-info').textContent = `${fmt(recDur)} · ${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}`;
-  $('#rv-share').hidden = !(navigator.canShare && navigator.canShare({files:[new File([recBlob], 'x.' + recExt, {type:recBlob.type})]}));
+  const canShare = !!(navigator.canShare && navigator.canShare({files:[new File([recBlob], 'x.' + recExt, {type:recBlob.type})]}));
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent);
+  const sh = $('#rv-share'), hint = $('#rv-hint');
+  sh.hidden = !canShare; hint.hidden = !canShare;
+  sh.textContent = ios ? 'Save to Photos' : 'Save to Photos / Gallery';
+  hint.textContent = ios ? 'In the sheet that opens, tap “Save Video”.' : 'In the sheet that opens, choose Photos, Gallery or Drive.';
+  $('#rv-save').className = canShare ? 'btn' : 'btn primary';
   $('#review').hidden = false;
 }
 $('#b-rec').onclick = async () => {
@@ -625,7 +634,7 @@ $('#rv-save').onclick = () => {
   if (!recBlob) return;
   const name = takeName();
   const a = document.createElement('a'); a.href = recUrl; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  toast('Download started: ' + name + '. Look in your Downloads folder or the Files app.', 6000);
+  toast('Download started: ' + name + '. It goes to your Downloads folder or the Files app, not Photos.', 6000);
 };
 
 /* ---------- settings sheet ---------- */
