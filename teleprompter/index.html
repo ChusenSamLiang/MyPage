@@ -90,6 +90,12 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .ib.rec{background:rgba(40,44,52,.88)}
 .ib.rec i{display:block;width:22px;height:22px;border-radius:50%;background:#ff3b4e;transition:all .15s}
 .ib.rec.live i{width:18px;height:18px;border-radius:4px}
+#mic{display:flex;align-items:center;gap:6px;height:40px;padding:0 12px;border-radius:20px;background:rgba(40,44,52,.88);border:1px solid rgba(255,255,255,.12);color:#fff;font-size:12px;font-weight:600}
+#mic svg{width:18px;height:18px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round}
+#mic .lv{width:44px;height:6px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden}
+#mic .lv i{display:block;height:100%;width:0;background:var(--ok)}
+#mic.off{background:#7a1f2b}
+#mic.off .lv{display:none}
 #recbadge{position:absolute;left:50%;top:calc(var(--sat) + 16px);transform:translateX(-50%);display:flex;align-items:center;gap:6px;background:rgba(0,0,0,.6);color:#fff;font:700 13px ui-monospace,Menlo,monospace;padding:5px 10px;border-radius:999px;z-index:11;pointer-events:none;font-variant-numeric:tabular-nums}
 #recbadge i{width:9px;height:9px;border-radius:50%;background:#ff3b4e;animation:blink 1s infinite}
 @keyframes blink{50%{opacity:.25}}
@@ -162,6 +168,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
     <button class="ib sm" id="b-exit" aria-label="Back to editor"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <button class="ib sm" id="b-restart" aria-label="Restart"><svg viewBox="0 0 24 24"><path d="M4 5v5h5"/><path d="M4.5 10A8 8 0 1 1 6 16.5"/></svg></button>
     <button class="ib sm" id="b-cam" aria-label="Camera on or off"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="12" rx="2.5"/><path d="M15 10.5l6-3v9l-6-3"/></svg></button>
+    <div id="mic" hidden><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span class="lv"><i></i></span><span class="nm" hidden>No mic</span></div>
   </div>
   <div id="recbadge" hidden><i></i><span id="rec-t">REC 0:00</span></div>
 
@@ -491,16 +498,18 @@ async function camOn(){
     catch (e) {
       if (e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')) throw e;
       stream = await navigator.mediaDevices.getUserMedia({video, audio:false});
-      toast('Microphone unavailable. Recording without sound.', 4000);
+      toast('Microphone is blocked, so recordings will have NO SOUND. Allow the microphone for this site in your browser settings, then reload.', 9000);
     }
   } catch (e) { stream = null; camError(e); return false; }
   camEl.srcObject = stream;
   camEl.classList.toggle('front', S.set.facing === 'user');
   try { await camEl.play(); } catch {}
   P.classList.add('cam'); $('#b-cam').classList.add('on'); $('#b-rec').hidden = false;
+  startMeter();
   return true;
 }
 function camOff(){
+  stopMeter();
   if (rec) stopRec(true);
   recPending = false;
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
@@ -508,6 +517,35 @@ function camOff(){
   P.classList.remove('cam'); $('#b-cam').classList.remove('on'); $('#b-rec').hidden = true;
 }
 $('#b-cam').onclick = () => { if (rec) return toast('Stop recording first'); stream ? camOff() : camOn(); };
+
+let actx = null, meterRaf = 0;
+function startMeter(){
+  stopMeter();
+  const mic = $('#mic'), at = stream && stream.getAudioTracks()[0];
+  mic.hidden = false; mic.classList.toggle('off', !at); mic.querySelector('.nm').hidden = !!at;
+  if (!at) return;
+  at.addEventListener('mute', () => toast('The phone has muted the microphone. Another app may be using it.', 5000));
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    actx = new AC();
+    const an = actx.createAnalyser(); an.fftSize = 512;
+    actx.createMediaStreamSource(new MediaStream([at])).connect(an);
+    if (actx.resume) actx.resume();
+    const buf = new Uint8Array(an.fftSize), bar = mic.querySelector('.lv i');
+    const loop = () => {
+      an.getByteTimeDomainData(buf);
+      let m = 0; for (let i = 0; i < buf.length; i++) m = Math.max(m, Math.abs(buf[i] - 128));
+      bar.style.width = Math.min(100, m / 128 * 300) + '%';
+      meterRaf = requestAnimationFrame(loop);
+    };
+    loop();
+  } catch {}
+}
+function stopMeter(){
+  cancelAnimationFrame(meterRaf);
+  try { if (actx) actx.close(); } catch {}
+  actx = null; $('#mic').hidden = true;
+}
 
 function pickMime(){
   if (typeof MediaRecorder === 'undefined') return null;
@@ -519,6 +557,7 @@ function startRec(){
   const mime = pickMime();
   if (mime === null) { toast('Recording is not supported in this browser.', 4000); return; }
   chunks = [];
+  if (!stream.getAudioTracks().length) toast('Recording without sound: no microphone.', 4000);
   try { rec = new MediaRecorder(stream, mime ? {mimeType:mime, videoBitsPerSecond:5e6} : undefined); }
   catch { try { rec = new MediaRecorder(stream); } catch { rec = null; toast('Could not start recording.', 3000); return; } }
   recExt = /mp4/.test(rec.mimeType) ? 'mp4' : 'webm';
