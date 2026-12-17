@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Teleprompter</title>
 <meta name="theme-color" content="#0b0d10">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
 <style>
 :root{
   --ui-bg:#0b0d10; --ui-card:#161a20; --ui-line:#262c35; --ui-fg:#eef1f5; --ui-dim:#8b95a3; --accent:#ff4d5e; --ok:#3ddc97;
@@ -87,16 +90,19 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .ib.sm{width:40px;height:40px}
 .ib.sm svg{width:19px;height:19px}
 .ib.on{background:var(--accent)}
-.ib.rec{background:rgba(40,44,52,.88)}
-.ib.rec i{display:block;width:22px;height:22px;border-radius:50%;background:#ff3b4e;transition:all .15s}
-.ib.rec.live i{width:18px;height:18px;border-radius:4px}
+.ib.rec{width:64px;height:64px;background:rgba(0,0,0,.4);border:3px solid #fff}
+.ib.rec i{display:block;width:36px;height:36px;border-radius:50%;background:#ff3b4e;transition:all .15s}
+.ib.rec.live i{width:24px;height:24px;border-radius:6px}
+#prompter.cam .ib.play{width:44px;height:44px}
+#prompter.cam .ib.play svg{width:22px;height:22px}
+#prompter.recording::after{content:"";position:absolute;inset:0;border:4px solid #ff3b4e;pointer-events:none;z-index:12}
 #mic{display:flex;align-items:center;gap:6px;height:40px;padding:0 12px;border-radius:20px;background:rgba(40,44,52,.88);border:1px solid rgba(255,255,255,.12);color:#fff;font-size:12px;font-weight:600}
 #mic svg{width:18px;height:18px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round}
 #mic .lv{width:44px;height:6px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden}
 #mic .lv i{display:block;height:100%;width:0;background:var(--ok)}
 #mic.off{background:#7a1f2b}
 #mic.off .lv{display:none}
-#recbadge{position:absolute;left:50%;top:calc(var(--sat) + 16px);transform:translateX(-50%);display:flex;align-items:center;gap:6px;background:rgba(0,0,0,.6);color:#fff;font:700 13px ui-monospace,Menlo,monospace;padding:5px 10px;border-radius:999px;z-index:11;pointer-events:none;font-variant-numeric:tabular-nums}
+#recbadge{position:absolute;left:50%;top:calc(var(--sat) + 62px);transform:translateX(-50%);display:flex;align-items:center;gap:6px;background:rgba(0,0,0,.6);color:#fff;font:700 13px ui-monospace,Menlo,monospace;padding:5px 10px;border-radius:999px;z-index:11;pointer-events:none;font-variant-numeric:tabular-nums}
 #recbadge i{width:9px;height:9px;border-radius:50%;background:#ff3b4e;animation:blink 1s infinite}
 @keyframes blink{50%{opacity:.25}}
 #review{position:absolute;inset:0;z-index:30;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;gap:12px;padding:calc(var(--sat) + 16px) 16px calc(var(--sab) + 16px);color:#fff;touch-action:manipulation}
@@ -189,7 +195,8 @@ input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
       <button class="btn" id="rv-again">Record again</button>
     </div>
     <div class="row">
-      <button class="btn primary" id="rv-save" style="flex:1">Save video</button>
+      <button class="btn primary" id="rv-share" style="flex:1" hidden>Share / save to phone</button>
+      <button class="btn" id="rv-save" style="flex:1">Download</button>
     </div>
   </div>
 
@@ -414,7 +421,8 @@ function play(){
 }
 function pause(){
   recPending = false; cancelCount(); playing = false; cancelAnimationFrame(raf);
-  wake(false); setIcon(); showBar();
+  if (!rec && !stream) wake(false);
+  setIcon(); showBar();
 }
 const toggle = () => (playing || counting) ? pause() : play();
 function tick(t){
@@ -472,7 +480,7 @@ vp.addEventListener('pointermove', e => {
 const endDrag = e => {
   if (!drag || e.pointerId !== drag.id) return;
   const d = drag; drag = null;
-  if (!d.moved && e.type === 'pointerup') toggle();
+  if (!d.moved && e.type === 'pointerup') { if (counting && recPending) return; toggle(); }
 };
 vp.addEventListener('pointerup', endDrag);
 vp.addEventListener('pointercancel', endDrag);
@@ -481,7 +489,7 @@ vp.addEventListener('wheel', e => { e.preventDefault(); seek(pos + e.deltaY); sh
 
 /* ---------- camera + recording ---------- */
 const camEl = $('#cam');
-let stream = null, rec = null, chunks = [], recPending = false, recStartT = 0, recTick = 0, recBlob = null, recUrl = '', recExt = 'webm';
+let recDur = 0, stream = null, rec = null, chunks = [], recPending = false, recStartT = 0, recTick = 0, recBlob = null, recUrl = '', recExt = 'webm';
 
 function camError(err){
   const n = err && err.name;
@@ -505,7 +513,10 @@ async function camOn(){
   camEl.classList.toggle('front', S.set.facing === 'user');
   try { await camEl.play(); } catch {}
   P.classList.add('cam'); $('#b-cam').classList.add('on'); $('#b-rec').hidden = false;
-  startMeter();
+  stream.getVideoTracks().forEach(t => t.addEventListener('ended', () => {
+    if (stream && stream.getVideoTracks().every(x => x.readyState === 'ended')) { camOff(); toast('The camera stopped (another app or the screen lock took it). Turn it back on with the camera button.', 6000); }
+  }));
+  wake(true); startMeter();
   return true;
 }
 function camOff(){
@@ -513,7 +524,7 @@ function camOff(){
   if (rec) stopRec(true);
   recPending = false;
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-  camEl.srcObject = null;
+  camEl.srcObject = null; wake(false);
   P.classList.remove('cam'); $('#b-cam').classList.remove('on'); $('#b-rec').hidden = true;
 }
 $('#b-cam').onclick = () => { if (rec) return toast('Stop recording first'); stream ? camOff() : camOn(); };
@@ -563,33 +574,38 @@ function startRec(){
   recExt = /mp4/.test(rec.mimeType) ? 'mp4' : 'webm';
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   rec.onstop = finishRec;
-  rec.start(1000);
-  recStartT = performance.now();
+  rec.onerror = () => toast('The recorder reported an error. Stop and try again.', 5000);
+  if (/iP(hone|ad|od)/.test(navigator.userAgent)) rec.start(); else rec.start(1000);
+  recStartT = performance.now(); P.classList.add('recording');
   $('#b-rec').classList.add('live'); $('#b-rec').setAttribute('aria-label', 'Stop recording');
   $('#recbadge').hidden = false; updRec(); recTick = setInterval(updRec, 500);
 }
 function updRec(){ $('#rec-t').textContent = 'REC ' + fmt((performance.now() - recStartT) / 1000); }
 function stopRec(silent){
   if (!rec) return;
+  recDur = (performance.now() - recStartT) / 1000; P.classList.remove('recording');
   clearInterval(recTick); $('#recbadge').hidden = true;
   $('#b-rec').classList.remove('live'); $('#b-rec').setAttribute('aria-label', 'Record video');
   const r = rec; r._silent = !!silent;
+  try { if (r.state === 'recording') r.requestData(); } catch {}
   if (r.state !== 'inactive') r.stop();
   rec = null; pause();
 }
 function finishRec(e){
   const mt = (e.target && e.target.mimeType) || (recExt === 'mp4' ? 'video/mp4' : 'video/webm');
   const silent = e.target && e.target._silent && !chunks.length;
-  if (!chunks.length) { if (!silent) toast('Nothing was recorded.'); return; }
+  if (!chunks.length) { if (!silent) toast('Nothing was captured. Please try again. If it keeps happening, let me know which phone you use.', 7000); return; }
   recBlob = new Blob(chunks, {type:mt}); chunks = [];
   if (recUrl) URL.revokeObjectURL(recUrl);
   recUrl = URL.createObjectURL(recBlob);
   const v = $('#rv'); v.src = recUrl;
-  $('#rv-info').textContent = `${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}`;
+  $('#rv-info').textContent = `${fmt(recDur)} · ${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}`;
+  $('#rv-share').hidden = !(navigator.canShare && navigator.canShare({files:[new File([recBlob], 'x.' + recExt, {type:recBlob.type})]}));
   $('#review').hidden = false;
 }
-$('#b-rec').onclick = () => {
-  if (!stream) return;
+$('#b-rec').onclick = async () => {
+  if (rec) { stopRec(); return; }
+  if (!stream || stream.getVideoTracks().every(t => t.readyState === 'ended')) { if (!(await camOn())) return; }
   if (rec) { stopRec(); return; }
   if (recPending) { recPending = false; cancelCount(); setIcon(); return; }
   if (pos >= maxPos - 0.5) seek(0);
@@ -598,15 +614,18 @@ $('#b-rec').onclick = () => {
 function closeReview(){ $('#review').hidden = true; const v = $('#rv'); v.pause(); v.removeAttribute('src'); v.load(); }
 $('#rv-discard').onclick = () => { closeReview(); recBlob = null; if (recUrl) { URL.revokeObjectURL(recUrl); recUrl = ''; } };
 $('#rv-again').onclick = () => { closeReview(); seek(0); toast('Press the red button to record again'); };
-$('#rv-save').onclick = async () => {
+function takeName(){ return ((cur().title || 'take').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-') || 'take') + '-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.' + recExt; }
+$('#rv-share').onclick = async () => {
   if (!recBlob) return;
-  const name = ((cur().title || 'take').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-') || 'take') + '-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.' + recExt;
-  try {
-    const file = new File([recBlob], name, {type:recBlob.type});
-    if (navigator.canShare && navigator.canShare({files:[file]})) { await navigator.share({files:[file], title:name}); return; }
-  } catch (err) { if (err && err.name === 'AbortError') return; }
+  const name = takeName();
+  try { await navigator.share({files:[new File([recBlob], name, {type:recBlob.type})], title:name}); }
+  catch (err) { if (!err || err.name !== 'AbortError') toast('Sharing failed. Try Download instead.', 4000); }
+};
+$('#rv-save').onclick = () => {
+  if (!recBlob) return;
+  const name = takeName();
   const a = document.createElement('a'); a.href = recUrl; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  toast('Saving ' + name, 3000);
+  toast('Download started: ' + name + '. Look in your Downloads folder or the Files app.', 6000);
 };
 
 /* ---------- settings sheet ---------- */
@@ -680,6 +699,7 @@ addEventListener('hashchange', () => { if (location.hash !== '#prompter' && !P.h
 
 /* ---------- boot ---------- */
 function start(){
+  if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) $('.meta .hint').textContent = 'Home-screen mode: the mic may not work. Open in your browser.';
   S = loadStore() || freshState();
   S.set = {...DEF, ...(S.set || {})};
   if (!Array.isArray(S.scripts) || !S.scripts.length) S = freshState();
