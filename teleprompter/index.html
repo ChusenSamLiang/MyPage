@@ -120,6 +120,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .set label{font-size:14px;color:var(--ui-dim)}
 .set output{font-size:13px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .set.wide{grid-template-columns:96px 1fr}
+select{width:100%;min-width:0;height:40px;border-radius:10px;background:var(--ui-card);color:var(--ui-fg);border:1px solid var(--ui-line);font:inherit;font-size:14px;padding:0 10px}
 input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
 .seg{display:flex;gap:6px;flex-wrap:wrap}
 .seg button{padding:8px 13px;border-radius:10px;background:var(--ui-card);border:1px solid var(--ui-line);font-size:14px}
@@ -240,6 +241,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
   <div class="set wide"><label>Countdown</label><div class="seg" data-k="countdown"><button data-v="0">Off</button><button data-v="3">3 s</button><button data-v="5">5 s</button><button data-v="10">10 s</button></div></div>
   <div class="set"><label for="s-scrim">Text backdrop</label><input type="range" id="s-scrim" data-k="scrim" min="0" max="90" step="5"><output></output></div>
   <div class="set wide"><label>Camera</label><div class="seg" data-k="facing"><button data-v="user">Front</button><button data-v="environment">Back</button></div></div>
+  <div class="set wide"><label for="s-mic">Microphone</label><select id="s-mic"><option value="">Automatic (phone default)</option></select></div>
   <div class="set wide"><label>Quality</label><div class="seg" data-k="quality"><button data-v="hd">720p</button><button data-v="fhd">1080p</button></div></div>
   <div class="set wide"><label>Mirror</label><button class="toggle" data-t="mirror" role="switch" aria-label="Mirror text horizontally"></button></div>
   <div class="set wide"><label>Reading line</label><button class="toggle" data-t="guide" role="switch" aria-label="Show reading line"></button></div>
@@ -252,7 +254,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
 'use strict';
 const $ = s => document.querySelector(s);
 const K = 'teleprompter.v1';
-const DEF = {wpm:150, size:44, margin:8, marker:35, theme:'dark', align:'center', font:'sans', countdown:3, scrim:45, facing:'user', quality:'hd', mirror:false, guide:true, wake:true};
+const DEF = {wpm:150, size:44, margin:8, marker:35, theme:'dark', align:'center', font:'sans', countdown:3, scrim:45, facing:'user', quality:'hd', micId:'', mirror:false, guide:true, wake:true};
 const THEMES = {
   dark:  {bg:'#000000', fg:'#ffffff'},
   amber: {bg:'#000000', fg:'#ffd54a'},
@@ -514,14 +516,20 @@ async function camOn(){
   camOff();
   const h = S.set.quality === 'fhd' ? 1080 : 720;
   const video = {facingMode:{ideal:S.set.facing}, width:{ideal:Math.round(h * 16 / 9)}, height:{ideal:h}};
-  try {
-    try { stream = await navigator.mediaDevices.getUserMedia({video, audio:true}); }
-    catch (e) {
-      if (e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')) throw e;
-      stream = await navigator.mediaDevices.getUserMedia({video, audio:false});
-      toast('Microphone is blocked, so recordings will have NO SOUND. Allow the microphone for this site in your browser settings, then reload.', 9000);
-    }
-  } catch (e) { stream = null; camError(e); return false; }
+  const gum = c => navigator.mediaDevices.getUserMedia(c);
+  const tries = [];
+  if (S.set.micId) tries.push({video, audio:{deviceId:{exact:S.set.micId}}});
+  tries.push({video, audio:true}, {video, audio:false});
+  let lastErr = null, usedFallbackMic = false;
+  stream = null;
+  for (let i = 0; i < tries.length && !stream; i++) {
+    try { stream = await gum(tries[i]); usedFallbackMic = !!S.set.micId && i > 0; }
+    catch (e) { lastErr = e; }
+  }
+  if (!stream) { camError(lastErr); return false; }
+  if (!stream.getAudioTracks().length) toast('Microphone is blocked, so recordings will have NO SOUND. Allow the microphone for this site in your browser settings, then reload.', 9000);
+  else if (usedFallbackMic) { S.set.micId = ''; saveSoon(); toast('The microphone you chose isn’t available. Using the phone default.', 5000); }
+  refreshMics();
   camEl.srcObject = stream;
   camEl.classList.toggle('front', S.set.facing === 'user');
   try { await camEl.play(); } catch {}
@@ -530,6 +538,7 @@ async function camOn(){
     if (stream && stream.getVideoTracks().every(x => x.readyState === 'ended')) { camOff(); toast('The camera stopped (another app or the screen lock took it). Turn it back on with the camera button.', 6000); }
   }));
   wake(true); startMeter();
+  { const at = stream.getAudioTracks()[0]; if (at && !usedFallbackMic) toast('Mic: ' + (at.label || 'default'), 3500); }
   return true;
 }
 function camOff(){
@@ -580,6 +589,26 @@ function stopMeter(){
   actx = null; $('#mic').hidden = true;
 }
 
+let micList = [];
+async function refreshMics(){
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    micList = all.filter(d => d.kind === 'audioinput' && d.deviceId);
+  } catch { micList = []; }
+  syncMicSelect();
+}
+function syncMicSelect(){
+  const sel = $('#s-mic'); if (!sel) return;
+  sel.textContent = '';
+  const auto = document.createElement('option'); auto.value = ''; auto.textContent = 'Automatic (phone default)'; sel.appendChild(auto);
+  micList.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ('Microphone ' + (i + 1)); sel.appendChild(o); });
+  sel.value = micList.some(d => d.deviceId === S.set.micId) ? S.set.micId : '';
+}
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', async () => {
+  await refreshMics();
+  if (stream && !rec && !S.set.micId) { toast('Audio device changed. Reconnecting the microphone…', 3000); camOn(); }
+});
+
 function pickMime(){
   if (typeof MediaRecorder === 'undefined') return null;
   const list = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -592,6 +621,7 @@ function startRec(){
   chunks = []; dbg.length = 0; dbg.t0 = performance.now();
   dlog('UA ' + navigator.userAgent.replace(/\s+/g, ' ').slice(0, 110));
   dlog('tracks ' + trackInfo());
+  dlog('mic label: ' + ((stream.getAudioTracks()[0] || {}).label || 'none') + ' | inputs: ' + micList.map(d => d.label || '?').join(', '));
   if (!stream.getAudioTracks().length) toast('Recording without sound: no microphone.', 4000);
   let r;
   try { r = new MediaRecorder(stream, mime ? (isIOS ? {mimeType:mime} : {mimeType:mime, videoBitsPerSecond:5e6}) : undefined); }
@@ -686,6 +716,12 @@ function buildSheet(){
     const k = t.dataset.t; S.set[k] = !S.set[k]; saveSoon(); applySettings(); syncSheet();
     if (k === 'wake') wake(S.set.wake && playing);
   }));
+  const sel = $('#s-mic');
+  sel.addEventListener('change', () => {
+    S.set.micId = sel.value; saveSoon();
+    if (stream) { if (rec) toast('Stop recording to change the microphone.'); else camOn(); }
+  });
+  syncMicSelect();
   $('#b-full').onclick = async () => {
     try { document.fullscreenElement ? await document.exitFullscreen() : await document.documentElement.requestFullscreen(); }
     catch { toast('Full screen isn’t available here. Try “Add to Home Screen”, or hide the browser bar.'); }
