@@ -254,7 +254,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:30px;margin:0}
 'use strict';
 const $ = s => document.querySelector(s);
 const K = 'teleprompter.v1';
-const DEF = {wpm:150, size:44, margin:8, marker:35, theme:'dark', align:'center', font:'sans', countdown:3, scrim:45, facing:'user', quality:'hd', micId:'', mirror:false, guide:true, wake:true};
+const DEF = {wpm:150, size:44, margin:8, marker:35, theme:'dark', align:'center', font:'sans', countdown:3, scrim:45, facing:'user', quality:'fhd', micId:'', mirror:false, guide:true, wake:true};
 const THEMES = {
   dark:  {bg:'#000000', fg:'#ffffff'},
   amber: {bg:'#000000', fg:'#ffd54a'},
@@ -504,7 +504,7 @@ vp.addEventListener('wheel', e => { e.preventDefault(); seek(pos + e.deltaY); sh
 
 /* ---------- camera + recording ---------- */
 const camEl = $('#cam');
-let recInfo = '', recDur = 0, stream = null, rec = null, chunks = [], recPending = false, recStartT = 0, recTick = 0, recBlob = null, recUrl = '', recExt = 'webm';
+let usedBitrate = false, recInfo = '', recDur = 0, stream = null, rec = null, chunks = [], recPending = false, recStartT = 0, recTick = 0, recBlob = null, recUrl = '', recExt = 'webm';
 
 function camError(err){
   const n = err && err.name;
@@ -515,7 +515,9 @@ async function camOn(){
   if (!navigator.mediaDevices?.getUserMedia) { camError({name:'NotAllowedError'}); return false; }
   camOff();
   const h = S.set.quality === 'fhd' ? 1080 : 720;
-  const video = {facingMode:{ideal:S.set.facing}, width:{ideal:Math.round(h * 16 / 9)}, height:{ideal:h}, frameRate:{ideal:30, max:30}};
+  const portrait = innerHeight >= innerWidth, long = Math.round(h * 16 / 9);
+  const mkVideo = port => ({facingMode:{ideal:S.set.facing}, width:{ideal:port ? h : long}, height:{ideal:port ? long : h}, frameRate:{ideal:30, max:30}});
+  const video = mkVideo(portrait);
   const gum = c => navigator.mediaDevices.getUserMedia(c);
   const tries = [];
   if (S.set.micId) tries.push({video, audio:{deviceId:{exact:S.set.micId}}});
@@ -530,6 +532,17 @@ async function camOn(){
   if (!stream.getAudioTracks().length) toast('Microphone is blocked, so recordings will have NO SOUND. Allow the microphone for this site in your browser settings, then reload.', 9000);
   else if (usedFallbackMic) { S.set.micId = ''; saveSoon(); toast('The microphone you chose isn’t available. Using the phone default.', 5000); }
   refreshMics();
+  try {
+    const st = stream.getVideoTracks()[0].getSettings();
+    if (st.width && Math.min(st.width, st.height) < h * 0.9) {
+      const alt = await gum({video:mkVideo(!portrait), audio:false});
+      const s2 = alt.getVideoTracks()[0].getSettings();
+      if (s2.width * s2.height > st.width * st.height) {
+        stream.getVideoTracks().forEach(t => t.stop());
+        stream = new MediaStream([...alt.getVideoTracks(), ...stream.getAudioTracks()]);
+      } else alt.getTracks().forEach(t => t.stop());
+    }
+  } catch {}
   camEl.srcObject = stream;
   camEl.classList.toggle('front', S.set.facing === 'user');
   try { await camEl.play(); } catch {}
@@ -626,7 +639,11 @@ function startRec(){
   dlog('mic label: ' + ((stream.getAudioTracks()[0] || {}).label || 'none') + ' | inputs: ' + micList.map(d => d.label || '?').join(', '));
   if (!stream.getAudioTracks().length) toast('Recording without sound: no microphone.', 4000);
   let r;
-  try { r = new MediaRecorder(stream, mime ? (isIOS ? {mimeType:mime} : {mimeType:mime, videoBitsPerSecond:5e6}) : undefined); }
+  usedBitrate = !S.set.noBitrate;
+  const opts = {}; if (mime) opts.mimeType = mime;
+  if (usedBitrate) { opts.videoBitsPerSecond = S.set.quality === 'fhd' ? 12e6 : 8e6; opts.audioBitsPerSecond = 128000; }
+  dlog('recorder options ' + JSON.stringify(opts));
+  try { r = new MediaRecorder(stream, opts); }
   catch (e1) { dlog('ctor failed: ' + e1.name + ' ' + e1.message); try { r = new MediaRecorder(stream); } catch (e2) { dlog('plain ctor failed: ' + e2.name); toast('Could not start recording.', 3000); return; } }
   rec = r;
   dlog('mime asked=' + mime + ' got=' + r.mimeType);
@@ -658,13 +675,14 @@ function finishRec(r){
   dlog('finish: ' + chunks.length + ' chunks, ' + total + ' bytes');
   if (!total) {
     if (r._silent) return;
+    if (usedBitrate) { S.set.noBitrate = true; saveSoon(); dlog('Empty with custom bitrate: next take will use the phone default settings.'); }
     $('#dbg-log').textContent = dbg.join('\n'); $('#dbg').hidden = false; return;
   }
   recBlob = new Blob(chunks, {type:mt}); chunks = [];
   if (recUrl) URL.revokeObjectURL(recUrl);
   recUrl = URL.createObjectURL(recBlob);
   const v = $('#rv'); v.src = recUrl;
-  $('#rv-info').textContent = `${fmt(recDur)} · ${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}${recInfo ? ' · ' + recInfo : ''}`;
+  $('#rv-info').textContent = `${fmt(recDur)} · ${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}${recInfo ? ' · ' + recInfo : ''}${recDur > 1 ? ' · ' + (recBlob.size * 8 / recDur / 1e6).toFixed(1) + ' Mbps' : ''}`;
   const canShare = !!(navigator.canShare && navigator.canShare({files:[new File([recBlob], 'x.' + recExt, {type:recBlob.type})]}));
   const sh = $('#rv-share'), hint = $('#rv-hint');
   sh.hidden = !canShare; hint.hidden = !canShare;
@@ -779,6 +797,7 @@ function start(){
   if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) $('.meta .hint').textContent = 'Home-screen mode: the mic may not work. Open in your browser.';
   S = loadStore() || freshState();
   S.set = {...DEF, ...(S.set || {})};
+  if (!S.set.v) { S.set.v = 2; S.set.quality = 'fhd'; }
   if (!Array.isArray(S.scripts) || !S.scripts.length) S = freshState();
   fillEditor(); applySettings();
 }
