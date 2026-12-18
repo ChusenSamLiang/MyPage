@@ -504,7 +504,7 @@ vp.addEventListener('wheel', e => { e.preventDefault(); seek(pos + e.deltaY); sh
 
 /* ---------- camera + recording ---------- */
 const camEl = $('#cam');
-let recDur = 0, stream = null, rec = null, chunks = [], recPending = false, recStartT = 0, recTick = 0, recBlob = null, recUrl = '', recExt = 'webm';
+let recInfo = '', recDur = 0, stream = null, rec = null, chunks = [], recPending = false, recStartT = 0, recTick = 0, recBlob = null, recUrl = '', recExt = 'webm';
 
 function camError(err){
   const n = err && err.name;
@@ -515,7 +515,7 @@ async function camOn(){
   if (!navigator.mediaDevices?.getUserMedia) { camError({name:'NotAllowedError'}); return false; }
   camOff();
   const h = S.set.quality === 'fhd' ? 1080 : 720;
-  const video = {facingMode:{ideal:S.set.facing}, width:{ideal:Math.round(h * 16 / 9)}, height:{ideal:h}};
+  const video = {facingMode:{ideal:S.set.facing}, width:{ideal:Math.round(h * 16 / 9)}, height:{ideal:h}, frameRate:{ideal:30, max:30}};
   const gum = c => navigator.mediaDevices.getUserMedia(c);
   const tries = [];
   if (S.set.micId) tries.push({video, audio:{deviceId:{exact:S.set.micId}}});
@@ -620,6 +620,8 @@ function startRec(){
   if (mime === null || typeof MediaRecorder === 'undefined') { toast('Recording is not supported in this browser.', 4000); return; }
   chunks = []; dbg.length = 0; dbg.t0 = performance.now();
   dlog('UA ' + navigator.userAgent.replace(/\s+/g, ' ').slice(0, 110));
+  { const vt = stream.getVideoTracks()[0]; let st = {}; try { st = vt.getSettings(); } catch {}
+    recInfo = (st.width ? st.width + '×' + st.height : '') + (st.frameRate ? ' @ ' + Math.round(st.frameRate) + ' fps' : ''); dlog('video settings ' + JSON.stringify(st)); }
   dlog('tracks ' + trackInfo());
   dlog('mic label: ' + ((stream.getAudioTracks()[0] || {}).label || 'none') + ' | inputs: ' + micList.map(d => d.label || '?').join(', '));
   if (!stream.getAudioTracks().length) toast('Recording without sound: no microphone.', 4000);
@@ -662,7 +664,7 @@ function finishRec(r){
   if (recUrl) URL.revokeObjectURL(recUrl);
   recUrl = URL.createObjectURL(recBlob);
   const v = $('#rv'); v.src = recUrl;
-  $('#rv-info').textContent = `${fmt(recDur)} · ${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}`;
+  $('#rv-info').textContent = `${fmt(recDur)} · ${(recBlob.size / 1048576).toFixed(1)} MB · ${recExt.toUpperCase()}${recInfo ? ' · ' + recInfo : ''}`;
   const canShare = !!(navigator.canShare && navigator.canShare({files:[new File([recBlob], 'x.' + recExt, {type:recBlob.type})]}));
   const sh = $('#rv-share'), hint = $('#rv-hint');
   sh.hidden = !canShare; hint.hidden = !canShare;
